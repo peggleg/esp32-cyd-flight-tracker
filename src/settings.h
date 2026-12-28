@@ -21,9 +21,13 @@ constexpr float kKmPerMile = 1.609344f;
 constexpr float kMilesPerKm = 1.0f / kKmPerMile;
 
 struct Values {
-  bool miles = false;
+  bool miles = false;        // radar distance unit: km (false) or statute miles (true)
   uint8_t refreshIdx = kDefaultRefreshIdx;
   uint8_t rangeIdx = kDefaultRangeIdx;
+  bool light = true;         // theme: light (default) or dark
+  bool fahrenheit = false;   // weather temperature unit
+  bool mph = false;          // weather wind speed unit
+  bool inches = false;       // weather precipitation unit
 };
 
 inline Values sanitize(Values v) {

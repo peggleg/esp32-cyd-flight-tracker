@@ -16,18 +16,20 @@
 #include "geo.h"
 #include "map.h"
 #include "photo.h"
+#include "places.h"
 #include "provisioning.h"
 #include "roads.h"
 #include "settings.h"
 #include "source.h"
 #include "timezone.h"
 #include "ui.h"
+#include "weather.h"
 
 namespace {
 
 TFT_eSPI tft = TFT_eSPI();
 
-enum class View { Radar, List, Detail, Settings };
+enum class View { Radar, List, Detail, Settings, Weather };
 
 View g_view = View::Radar;
 bool g_dirty = true;
@@ -46,20 +48,60 @@ uint32_t g_nextPollMs = 0;
 int g_failures = 0;
 
 int g_page = 0;
+uint8_t g_settingsPage = 0;  // 0: radar/device, 1: weather units + appearance
 uint32_t g_wifiArmedUntil = 0;
 
 bool g_wasTouched = false;
 uint32_t g_ignoreTouchUntil = 0;
 
+weather::Data g_weather;
+uint32_t g_nextWeatherMs = 0;
+char g_placeName[28] = "";
+
+constexpr uint32_t kWeatherIntervalMs = 15UL * 60UL * 1000UL;
+constexpr uint32_t kWeatherRetryMs = 60UL * 1000UL;
+
 float rangeKm() { return settings::rangeKm(g_settings); }
 uint32_t pollIntervalMs() { return settings::refreshMs(g_settings); }
 
-// Saves and applies a changed setting: redraw now and poll the feed for the new scope/cadence.
-void applySettings() {
+// Saves and applies changed settings: theme/units take effect at once; refetch polls the feed
+// immediately for a new scope or cadence.
+void applySettings(bool refetch) {
   saveSettings(g_settings);
   ui::setMiles(g_settings.miles);
-  g_nextPollMs = millis();
+  ui::setLight(g_settings.light);
+  if (refetch) g_nextPollMs = millis();
   g_dirty = true;
+}
+
+// Nearest place name from the embedded map places, for the weather screen header.
+void updatePlaceName() {
+  const char* name = nearestPlaceName(mapBlobData(), mapBlobSize(), g_homeLat, g_homeLon, 25.0f);
+  if (name && *name) {
+    snprintf(g_placeName, sizeof(g_placeName), "%s", name);
+  } else {
+    snprintf(g_placeName, sizeof(g_placeName), "%.2f, %.2f", static_cast<double>(g_homeLat),
+             static_cast<double>(g_homeLon));
+  }
+}
+
+// Fetches the Open-Meteo forecast (synchronous HTTPS, like the feed poll). On failure the last
+// reading stays on screen and the next attempt is a minute later.
+void updateWeather() {
+  weather::Data fresh;
+  const uint32_t t0 = millis();
+  if (weather::fetch(g_homeLat, g_homeLon, fresh)) {
+    g_weather = fresh;
+    g_nextWeatherMs = millis() + kWeatherIntervalMs;
+    Serial.printf("[weather] %.1f C (feels %.1f), code %d, wind %.0f km/h %d deg, rain %.0f%% / %.1f mm, %u ms\n",
+                  static_cast<double>(fresh.tempC), static_cast<double>(fresh.feelsC), fresh.code,
+                  static_cast<double>(fresh.windKmh), fresh.windDirDeg, static_cast<double>(fresh.rainProb),
+                  static_cast<double>(fresh.rainMm), static_cast<unsigned>(millis() - t0));
+    g_dirty = true;
+  } else {
+    g_nextWeatherMs = millis() + kWeatherRetryMs;
+    Serial.printf("[weather] fetch failed (%u ms)\n", static_cast<unsigned>(millis() - t0));
+  }
 }
 
 char g_clock[8] = "--:--";
@@ -75,6 +117,7 @@ void applyTimezone() {
   snprintf(g_tzName, sizeof(g_tzName), "%s", hit.name ? hit.name : "UTC");
   g_lastClockMin = -1;
   Serial.printf("[tz] %s -> %s\n", g_tzName, posix);
+  updatePlaceName();
 }
 
 // ---- OSM road cache -------------------------------------------------------
@@ -293,6 +336,10 @@ void openWifiSetup() {
   g_failures = 0;
   // A new location needs its own road extract; same location keeps the existing cache.
   if (!roads::coversLocation(g_homeLat, g_homeLon)) fetchRoadsNow();
+  // Old weather belongs to the previous location; the loop fetches again for the new one.
+  g_weather = weather::Data{};
+  g_nextWeatherMs = 0;
+  g_settingsPage = 0;
   g_wasTouched = false;
   g_ignoreTouchUntil = millis() + 400;
   g_view = View::Settings;
@@ -318,9 +365,15 @@ void handleTouch(uint32_t now) {
         g_dirty = true;
         return;
       }
+      if (ui::hit(x, y, ui::WX_BTN_X, ui::WX_BTN_Y, ui::WX_BTN_W, ui::WX_BTN_H)) {
+        g_view = View::Weather;
+        g_ignoreTouchUntil = now + 250;
+        g_dirty = true;
+        return;
+      }
       if (ui::hit(x, y, ui::UNIT_BTN_X, ui::UNIT_BTN_Y, ui::UNIT_BTN_W, ui::UNIT_BTN_H)) {
         g_settings.miles = !g_settings.miles;
-        applySettings();
+        applySettings(true);
         g_ignoreTouchUntil = now + 250;
         return;
       }
@@ -363,6 +416,7 @@ void handleTouch(uint32_t now) {
       }
       if (ui::hit(x, y, ui::LIST_SETUP_X, ui::LIST_SETUP_Y, ui::LIST_SETUP_W, ui::LIST_SETUP_H)) {
         g_view = View::Settings;
+        g_settingsPage = 0;
         g_wifiArmedUntil = 0;
         g_ignoreTouchUntil = now + 250;
         g_dirty = true;
@@ -421,52 +475,110 @@ void handleTouch(uint32_t now) {
       g_wifiArmedUntil = 0;  // any tap other than the WiFi button cancels a pending confirm
       if (ui::hit(x, y, ui::SET_BACK_X, ui::SET_BACK_Y, ui::SET_BACK_W, ui::SET_BACK_H)) {
         g_view = View::List;
+        g_settingsPage = 0;
         g_ignoreTouchUntil = now + 250;
         g_dirty = true;
         return;
       }
-      if (ui::hit(x, y, ui::SET_WIFI_X, ui::SET_WIFI_Y, ui::SET_WIFI_W, ui::SET_WIFI_H)) {
-        if (wasArmed) {
-          openWifiSetup();
-        } else {
-          g_wifiArmedUntil = now + 4000;
-          g_dirty = true;
-        }
-        return;
-      }
-      if (ui::hit(x, y, ui::SET_ROADS_X, ui::SET_ROADS_Y, ui::SET_ROADS_W, ui::SET_ROADS_H)) {
-        fetchRoadsNow();
-        g_ignoreTouchUntil = millis() + 350;
+      if (ui::hit(x, y, ui::SET_PAGE_X, ui::SET_PAGE_Y, ui::SET_PAGE_W, ui::SET_PAGE_H)) {
+        g_settingsPage = g_settingsPage == 0 ? 1 : 0;
+        g_ignoreTouchUntil = now + 250;
         g_dirty = true;
         return;
       }
+      if (g_settingsPage == 0) {
+        if (ui::hit(x, y, ui::SET_WIFI_X, ui::SET_WIFI_Y, ui::SET_WIFI_W, ui::SET_WIFI_H)) {
+          if (wasArmed) {
+            openWifiSetup();
+          } else {
+            g_wifiArmedUntil = now + 4000;
+            g_dirty = true;
+          }
+          return;
+        }
+        if (ui::hit(x, y, ui::SET_ROADS_X, ui::SET_ROADS_Y, ui::SET_ROADS_W, ui::SET_ROADS_H)) {
+          fetchRoadsNow();
+          g_ignoreTouchUntil = millis() + 350;
+          g_dirty = true;
+          return;
+        }
+        bool changed = false;
+        for (int i = 0; i < settings::kRefreshPresetCount; ++i) {
+          const int cx = ui::SET_CHIP_X0 + i * ui::SET_REFRESH_STEP;
+          if (ui::hit(x, y, cx, ui::SET_REFRESH_Y, ui::SET_REFRESH_W, ui::SET_CHIP_H) &&
+              g_settings.refreshIdx != i) {
+            g_settings.refreshIdx = static_cast<uint8_t>(i);
+            changed = true;
+          }
+        }
+        for (int i = 0; i < settings::kRangePresetCount; ++i) {
+          const int cx = ui::SET_CHIP_X0 + i * ui::SET_RANGE_STEP;
+          if (ui::hit(x, y, cx, ui::SET_RANGE_Y, ui::SET_RANGE_W, ui::SET_CHIP_H) &&
+              g_settings.rangeIdx != i) {
+            g_settings.rangeIdx = static_cast<uint8_t>(i);
+            changed = true;
+          }
+        }
+        for (int i = 0; i < 2; ++i) {
+          const int cx = ui::SET_CHIP_X0 + i * ui::SET_UNIT_STEP;
+          if (ui::hit(x, y, cx, ui::SET_UNITS_Y, ui::SET_UNIT_W, ui::SET_CHIP_H) &&
+              g_settings.miles != (i == 1)) {
+            g_settings.miles = (i == 1);
+            changed = true;
+          }
+        }
+        if (changed) applySettings(true);
+        else if (wasArmed) g_dirty = true;  // repaint "SURE? TAP AGAIN" back to "WiFi SETUP"
+        return;
+      }
+      // Page 2: weather units (each independent) and appearance.
       bool changed = false;
-      for (int i = 0; i < settings::kRefreshPresetCount; ++i) {
-        const int cx = ui::SET_CHIP_X0 + i * ui::SET_REFRESH_STEP;
-        if (ui::hit(x, y, cx, ui::SET_REFRESH_Y, ui::SET_REFRESH_W, ui::SET_CHIP_H) &&
-            g_settings.refreshIdx != i) {
-          g_settings.refreshIdx = static_cast<uint8_t>(i);
-          changed = true;
-        }
+      auto twoChipHit = [&](int rowY, int i) {
+        return ui::hit(x, y, ui::SET_CHIP_X0 + i * ui::SET_UNIT_STEP, rowY, ui::SET_UNIT_W, ui::SET_CHIP_H);
+      };
+      if (twoChipHit(ui::SET_TEMP_Y, 0) && g_settings.fahrenheit) {
+        g_settings.fahrenheit = false;
+        changed = true;
       }
-      for (int i = 0; i < settings::kRangePresetCount; ++i) {
-        const int cx = ui::SET_CHIP_X0 + i * ui::SET_RANGE_STEP;
-        if (ui::hit(x, y, cx, ui::SET_RANGE_Y, ui::SET_RANGE_W, ui::SET_CHIP_H) &&
-            g_settings.rangeIdx != i) {
-          g_settings.rangeIdx = static_cast<uint8_t>(i);
-          changed = true;
-        }
+      if (twoChipHit(ui::SET_TEMP_Y, 1) && !g_settings.fahrenheit) {
+        g_settings.fahrenheit = true;
+        changed = true;
       }
-      for (int i = 0; i < 2; ++i) {
-        const int cx = ui::SET_CHIP_X0 + i * ui::SET_UNIT_STEP;
-        if (ui::hit(x, y, cx, ui::SET_UNITS_Y, ui::SET_UNIT_W, ui::SET_CHIP_H) &&
-            g_settings.miles != (i == 1)) {
-          g_settings.miles = (i == 1);
-          changed = true;
-        }
+      if (twoChipHit(ui::SET_WIND_Y, 0) && g_settings.mph) {
+        g_settings.mph = false;
+        changed = true;
       }
-      if (changed) applySettings();
-      else if (wasArmed) g_dirty = true;  // repaint "SURE? TAP AGAIN" back to "WiFi SETUP"
+      if (twoChipHit(ui::SET_WIND_Y, 1) && !g_settings.mph) {
+        g_settings.mph = true;
+        changed = true;
+      }
+      if (twoChipHit(ui::SET_RAIN_Y, 0) && g_settings.inches) {
+        g_settings.inches = false;
+        changed = true;
+      }
+      if (twoChipHit(ui::SET_RAIN_Y, 1) && !g_settings.inches) {
+        g_settings.inches = true;
+        changed = true;
+      }
+      if (twoChipHit(ui::SET_APPEAR_Y, 0) && !g_settings.light) {
+        g_settings.light = true;
+        changed = true;
+      }
+      if (twoChipHit(ui::SET_APPEAR_Y, 1) && g_settings.light) {
+        g_settings.light = false;
+        changed = true;
+      }
+      if (changed) applySettings(false);
+      return;
+    }
+
+    case View::Weather: {
+      if (ui::hit(x, y, ui::WX_BACK_X, ui::WX_BACK_Y, ui::WX_BACK_W, ui::WX_BACK_H)) {
+        g_view = View::Radar;
+        g_ignoreTouchUntil = now + 250;
+        g_dirty = true;
+        return;
+      }
       return;
     }
   }
@@ -478,7 +590,7 @@ void drawCurrent() {
       const long ageSec = g_haveData ? static_cast<long>((millis() - g_lastOkMs) / 1000) : -1;
       const int rssi = (WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : -127;
       ui::drawRadar(g_aircraft, g_homeLat, g_homeLon, rangeKm(), g_clock, g_haveData, ageSec, rssi,
-                    settings::kRefreshPresetsSec[g_settings.refreshIdx]);
+                    settings::kRefreshPresetsSec[g_settings.refreshIdx], g_weather, g_settings);
       break;
     }
     case View::List: {
@@ -494,10 +606,13 @@ void drawCurrent() {
     case View::Settings: {
       char roadsLine[64];
       const bool roadsWarn = roads::statusText(g_homeLat, g_homeLon, roadRadiusKm(), roadsLine, sizeof(roadsLine));
-      ui::drawSettings(g_settings, static_cast<int32_t>(millis() - g_wifiArmedUntil) < 0, g_tzName, roadsLine,
-                       roadsWarn);
+      ui::drawSettings(g_settings, g_settingsPage, static_cast<int32_t>(millis() - g_wifiArmedUntil) < 0, g_tzName,
+                       roadsLine, roadsWarn);
       break;
     }
+    case View::Weather:
+      ui::drawWeather(g_weather, g_settings, g_placeName);
+      break;
   }
 }
 
@@ -513,9 +628,12 @@ void setup() {
   ui::begin(&tft);
   g_settings = loadSettings();
   ui::setMiles(g_settings.miles);
-  Serial.printf("[settings] %s, refresh %us, range %d %s\n", g_settings.miles ? "miles" : "km",
-                settings::kRefreshPresetsSec[g_settings.refreshIdx], settings::kRangePresets[g_settings.rangeIdx],
-                g_settings.miles ? "mi" : "km");
+  ui::setLight(g_settings.light);
+  Serial.printf("[settings] %s, refresh %us, range %d %s, %s theme, %s/%s/%s weather units\n",
+                g_settings.miles ? "miles" : "km", settings::kRefreshPresetsSec[g_settings.refreshIdx],
+                settings::kRangePresets[g_settings.rangeIdx], g_settings.miles ? "mi" : "km",
+                g_settings.light ? "light" : "dark", g_settings.fahrenheit ? "F" : "C", g_settings.mph ? "mph" : "km/h",
+                g_settings.inches ? "in" : "mm");
   Serial.printf("[boot] tft %dx%d, map data %u bytes, free heap %u\n", tft.width(), tft.height(),
                 static_cast<unsigned>(mapBlobSize()), static_cast<unsigned>(ESP.getFreeHeap()));
 
@@ -560,6 +678,7 @@ void setup() {
 
   ui::drawMessage("CYD Flight Radar", "Connecting to the feed...", nullptr);
   g_nextPollMs = millis();
+  g_nextWeatherMs = millis() + 800;  // fetch the forecast shortly after the radar appears
   g_wasTouched = true;  // ignore a lingering press
   g_ignoreTouchUntil = millis() + 500;
   g_view = View::Radar;
@@ -590,6 +709,10 @@ void loop() {
 
   if (static_cast<int32_t>(now - g_nextPollMs) >= 0) {
     pollFeed();
+  }
+
+  if (WiFi.status() == WL_CONNECTED && static_cast<int32_t>(now - g_nextWeatherMs) >= 0) {
+    updateWeather();
   }
 
   delay(5);

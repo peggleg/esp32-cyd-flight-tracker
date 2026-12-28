@@ -9,29 +9,14 @@
 
 #include "map.h"
 #include "roadcodec.h"
+#include "theme.h"
 
 namespace mapview {
 namespace {
 
-constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
-  return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-
-constexpr uint16_t kColBg = rgb565(4, 8, 14);
-constexpr uint16_t kColCoast = rgb565(52, 120, 132);
-constexpr uint16_t kColBorder = rgb565(84, 86, 116);
-constexpr uint16_t kColWater = rgb565(30, 84, 108);
-constexpr uint16_t kColRoadTrunk = rgb565(132, 106, 54);  // motorway / trunk
-constexpr uint16_t kColRoadPrimary = rgb565(74, 66, 44);   // primary
-constexpr uint16_t kColRunway = rgb565(170, 178, 190);
-constexpr uint16_t kColApIcon = rgb565(104, 122, 134);
-constexpr uint16_t kColApLabel = rgb565(134, 152, 164);
-constexpr uint16_t kColTownDot = rgb565(118, 130, 140);
-constexpr uint16_t kColTownLabel = rgb565(100, 116, 126);
-
 constexpr int kScreenW = 320;
-constexpr int kLabelTop = 22;
-constexpr int kLabelBottom = 218;
+constexpr int kLabelTop = 24;     // below the radar top bar
+constexpr int kLabelBottom = 200; // above the altitude legend / bottom bar
 constexpr int kMaxTownLabels = 9;
 constexpr int kMaxAirportLabels = 8;
 constexpr float kQ = 0.0001f;
@@ -229,7 +214,7 @@ void drawRuntimeRoads(TFT_eSPI& tft, const uint8_t* blob, size_t size, float hom
       int32_t qLon = roads::getVarintZz(p);
       float px = 0.0f, py = 0.0f;
       pr.toPx(static_cast<float>(qLat) / roads::kCoordQ, static_cast<float>(qLon) / roads::kCoordQ, px, py);
-      const uint16_t col = cls == 0 ? kColRoadTrunk : kColRoadPrimary;
+      const uint16_t col = cls == 0 ? palette().roadTrunk : palette().roadPrimary;
       for (uint32_t i = 1; i < n; ++i) {
         if (p >= end) break;
         qLat += roads::getVarintZz(p);
@@ -266,14 +251,14 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
   const float lonMargin = rangeKm / pr.kx * 1.02f + 0.01f;
 
   // --- water, land outlines, roads -------------------------------------------------------
-  drawPolySection(tft, blob, kLake, pr, cx, cy, latMargin, lonMargin, kColWater, 0);
-  drawPolySection(tft, blob, kRiver, pr, cx, cy, latMargin, lonMargin, kColWater, 0);
-  drawPolySection(tft, blob, kCoast, pr, cx, cy, latMargin, lonMargin, kColCoast, 0);
-  drawPolySection(tft, blob, kBorder, pr, cx, cy, latMargin, lonMargin, kColBorder, 0);
+  drawPolySection(tft, blob, kLake, pr, cx, cy, latMargin, lonMargin, palette().mapWater, 0);
+  drawPolySection(tft, blob, kRiver, pr, cx, cy, latMargin, lonMargin, palette().mapWater, 0);
+  drawPolySection(tft, blob, kCoast, pr, cx, cy, latMargin, lonMargin, palette().mapCoast, 0);
+  drawPolySection(tft, blob, kBorder, pr, cx, cy, latMargin, lonMargin, palette().mapBorder, 0);
   if (runtimeRoads) {
     drawRuntimeRoads(tft, runtimeRoads, runtimeRoadsSize, homeLat, homeLon, rangeKm, cx, cy, radius);
   } else {
-    drawPolySection(tft, blob, kRoad, pr, cx, cy, latMargin, lonMargin, kColRoadTrunk, kColRoadPrimary);
+    drawPolySection(tft, blob, kRoad, pr, cx, cy, latMargin, lonMargin, palette().roadTrunk, palette().roadPrimary);
   }
 
   // --- runways ---------------------------------------------------------------------------
@@ -292,7 +277,7 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
       pr.toPx(la2, lo2, x2, y2);
       int ax, ay, bx, by;
       if (clipCircle(x1, y1, x2, y2, static_cast<float>(radius) - 1.0f, ax, ay, bx, by)) {
-        tft.drawLine(cx + ax, cy + ay, cx + bx, cy + by, kColRunway);
+        tft.drawLine(cx + ax, cy + ay, cx + bx, cy + by, palette().runway);
       }
     }
   }
@@ -338,7 +323,7 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
         }
       }
       if (a.code[0]) airports.push_back(a);
-      tft.drawCircle(a.px, a.py, 2, kColApIcon);
+      tft.drawCircle(a.px, a.py, 2, palette().apIcon);
     }
   }
   std::sort(airports.begin(), airports.end(), [](const Ap& a, const Ap& b) {
@@ -350,7 +335,7 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
     if (apLabels >= kMaxAirportLabels) break;
     int lx, ly;
     if (!placeLabel(tft, a.code, a.px, a.py, reserved, lx, ly)) continue;
-    tft.setTextColor(a.kind <= 1 ? kColApLabel : kColTownLabel, kColBg);
+    tft.setTextColor(a.kind <= 1 ? palette().apLabel : palette().townLabel, palette().bg);
     tft.drawString(a.code, lx, ly);
     apLabels++;
   }
@@ -385,7 +370,7 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
       t.py = cy - static_cast<int>(lroundf(dy / rangeKm * radius));
       t.name = reinterpret_cast<const char*>(namesBase + nameOff);
       towns.push_back(t);
-      tft.fillRect(t.px - 1, t.py - 1, 2, 2, kColTownDot);
+      tft.fillRect(t.px - 1, t.py - 1, 2, 2, palette().townDot);
     }
   }
   // The town closest to home (within 25 km) gets first claim on a label; the rest by size.
@@ -404,7 +389,7 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
     if (townLabels >= kMaxTownLabels) break;
     int lx, ly;
     if (!placeLabel(tft, t.name, t.px, t.py, reserved, lx, ly)) continue;
-    tft.setTextColor(kColTownLabel, kColBg);
+    tft.setTextColor(palette().townLabel, palette().bg);
     tft.drawString(t.name, lx, ly);
     townLabels++;
   }
