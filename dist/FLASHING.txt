@@ -13,17 +13,24 @@ WHAT YOU NEED
 - A USB-C data cable.
 
 FLASH IT (any one of these)
-1. esptool (command line)
+1. Browser, nothing to install - desktop Chrome, Edge or Firefox 151+
+   - Espressif's browser flasher: https://espressif.github.io/esptool-js/
+   - Alternative: https://adafruit.github.io/Adafruit_WebSerial_ESPTool/
+   Click Connect and pick the board's port (CH340 on Windows). Load
+   cyd-flight-radar-esp32-024.bin at flash address 0x0 and click Program. Leave flash
+   mode, frequency and size on "keep" (the image already selects DIO, 40 MHz, 4 MB).
+   Safari and phones cannot flash from the browser. If no port appears on Windows,
+   install the CH340 USB-serial driver once.
+
+2. esptool (command line)
      pip install esptool
      esptool.py --chip esp32 --port COMx write_flash 0x0 cyd-flight-radar-esp32-024.bin
    Windows example port: COM4. Linux/macOS: /dev/ttyUSB0 or /dev/cu.usbserial-xxxx.
-   If it will not connect: hold BOOT, plug in USB (or tap RST), release BOOT, retry.
 
-2. Espressif Flash Download Tool (Windows GUI)
+3. Espressif Flash Download Tool (Windows GUI)
    ChipType ESP32, load the .bin at address 0x0, select the COM port, click START.
 
-3. Browser flasher supporting "merged image at 0x0" (for example esptool-js or a
-   self-hosted ESP Web Tools page) - select offset 0x0 and flash.
+If it will not connect: hold BOOT, plug in USB (or tap RST), release BOOT, retry.
 
 The image is DIO / 40 MHz / 4 MB and contains bootloader, partition table and
 application. It carries no WiFi credentials or location: NVS is blank, so after

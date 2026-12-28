@@ -79,6 +79,21 @@ rates in knots, as is standard in aviation.
 and app) for flashing at offset `0x0`. `dist/FLASHING.txt` is a short guide you can send to
 someone else with the file.
 
+Nothing needs installing: flash it from a desktop browser (Chrome, Edge or Firefox 151+)
+with Espressif's own web flasher, <https://espressif.github.io/esptool-js/> (alternative:
+<https://adafruit.github.io/Adafruit_WebSerial_ESPTool/>).
+
+1. Connect the board with a USB-C data cable and click Connect (pick its port, CH340 on
+   Windows).
+2. Add `dist/cyd-flight-radar-esp32-024.bin` at flash address `0x0` and click Program.
+   Leave flash mode, frequency and size on "keep": the image header already selects
+   DIO, 40 MHz and 4 MB.
+3. If it will not connect, hold BOOT while plugging the board in (or while tapping RST),
+   release BOOT and retry.
+
+Safari and phones cannot flash from the browser (Web Serial is desktop-only). If no port
+appears on Windows, install the CH340 USB-serial driver once. With esptool installed:
+
 ```bash
 esptool.py --chip esp32 --port COM4 write_flash 0x0 dist/cyd-flight-radar-esp32-024.bin
 ```
