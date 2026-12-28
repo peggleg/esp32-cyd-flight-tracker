@@ -1,0 +1,7 @@
+.pio/
+.vscode/
+tools/preview/preview.exe
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
