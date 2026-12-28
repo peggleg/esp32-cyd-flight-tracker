@@ -2,6 +2,7 @@
 // Build (from the project root):
 //   g++ -std=gnu++17 -O1 -I tools/preview -I src -I .pio/libdeps/esp32dev/ArduinoJson/src ^
 //       tools/preview/preview_main.cpp src/ui.cpp src/mapview.cpp src/geo.cpp src/aircraft.cpp ^
+//       src/timezone.cpp src/roadcodec.cpp src/theme.cpp src/weather.cpp src/places.cpp ^
 //       -o tools/preview/preview.exe
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -18,8 +19,12 @@
 #include "aircraft.h"
 #include "geo.h"
 #include "map.h"
+#include "places.h"
+#include "roads.h"
 #include "settings.h"
+#include "timezone.h"
 #include "ui.h"
+#include "weather.h"
 
 namespace {
 
@@ -45,6 +50,25 @@ const char* const kFixture = R"JSON({
   {"hex":"ffffff","flight":"FAR1    ","r":"G-FAR","t":"B77W","alt_baro":33000,"gs":450,"track":90,"lat":55.0,"lon":0.0},
   {"hex":"abc123","flight":"NOPOS   ","alt_baro":10000,"gs":200}
  ]
+})JSON";
+
+// Sample Open-Meteo response for the weather screen (values in metric; units converted).
+const char* const kWeatherFixture = R"JSON({
+  "latitude": 51.816, "longitude": -0.813, "utc_offset_seconds": 0, "timezone": "Europe/London",
+  "current": {"time":"2026-12-28T11:05","interval":900,"temperature_2m":7.4,"relative_humidity_2m":86,
+              "apparent_temperature":5.1,"is_day":1,"precipitation":0.2,"weather_code":3,
+              "wind_speed_10m":14.8,"wind_direction_10m":225},
+  "hourly": {
+    "time": ["2026-12-28T09:00","2026-12-28T10:00","2026-12-28T11:00","2026-12-28T12:00",
+             "2026-12-28T13:00","2026-12-28T14:00","2026-12-28T15:00"],
+    "temperature_2m": [5.0,6.1,7.4,8.2,8.6,8.0,7.1],
+    "weather_code": [3,3,3,61,61,80,3],
+    "precipitation_probability": [10,20,30,55,70,40,15],
+    "is_day": [1,1,1,1,1,1,1]
+  },
+  "daily": {"time":["2026-12-28","2026-12-29"],"temperature_2m_max":[9.3,8.9],
+            "temperature_2m_min":[2.1,1.4],"sunrise":["2026-12-28T08:08","2026-12-29T08:09"],
+            "sunset":["2026-12-28T16:01","2026-12-29T16:02"]}
 })JSON";
 
 void savePng(const char* path, TFT_eSPI& tft) {
@@ -88,6 +112,39 @@ size_t mapBlobSize() {
   return n;
 }
 
+// Host side of timezone.h: the time zone blob is read from disk as well.
+const uint8_t* tzBlobData() {
+  static std::vector<uint8_t> blob;
+  if (blob.empty()) blob = readFile("src/tz_data.bin");
+  return blob.data();
+}
+size_t tzBlobSize() {
+  tzBlobData();
+  static size_t n = 0;
+  if (n == 0) n = readFile("src/tz_data.bin").size();
+  return n;
+}
+
+// Host side of roads.h: if tools/preview/roads_demo.bin exists it is used as the runtime
+// road cache (to check the CYDR renderer); otherwise the map layer draws the embedded sample
+// roads since the preview has no flash partition.
+namespace roads {
+const std::vector<uint8_t>& demoBlob() {
+  static std::vector<uint8_t> blob;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    blob = readFile("tools/preview/roads_demo.bin");
+  }
+  return blob;
+}
+const uint8_t* blob() {
+  const std::vector<uint8_t>& b = demoBlob();
+  return b.empty() ? nullptr : b.data();
+}
+size_t blobSize() { return demoBlob().size(); }
+}  // namespace roads
+
 int main() {
   TFT_eSPI tft;
   ui::begin(&tft);
@@ -100,11 +157,24 @@ int main() {
   }
   printf("parsed %u aircraft (%u in feed)\n", (unsigned)stats.kept, (unsigned)stats.inFeed);
 
-  ui::drawRadar(list, kHomeLat, kHomeLon, 50.0f, "14:32", true, 2, -58, 5);
+  weather::Data wx;
+  if (!weather::parse(kWeatherFixture, strlen(kWeatherFixture), wx)) {
+    printf("weather fixture parse failed\n");
+    return 1;
+  }
+  const char* place = nearestPlaceName(mapBlobData(), mapBlobSize(), kHomeLat, kHomeLon, 25.0f);
+  printf("nearest place: %s\n", place ? place : "(none)");
+
+  settings::Values sv;  // defaults: km, 5 s, 50 km, light, C / km/h / mm
+  ui::setMiles(false);
+  ui::setLight(true);
+
+  // ---- light theme (default) ----
+  ui::drawRadar(list, kHomeLat, kHomeLon, 50.0f, "14:32", true, 2, -58, 5, wx, sv);
   savePng("tools/preview/out_radar.png", tft);
 
   // Self-check (regression: tags were not tappable): every pixel of every drawn radar tag must
-  // resolve to a flight, and some tag pixels must lie beyond the old 20 px icon-only radius.
+  // resolve to a flight, and some tag pixels must lie beyond the 20 px icon radius.
   {
     int tagPixels = 0, unresolved = 0, farFromIcon = 0;
     for (int y = 22; y < 220; ++y) {
@@ -132,25 +202,38 @@ int main() {
     }
   }
 
-  ui::drawRadar(list, kHomeLat, kHomeLon, 50.0f, "14:36", true, 63, -82, 5);
+  ui::drawRadar(list, kHomeLat, kHomeLon, 50.0f, "14:36", true, 63, -82, 5, wx, sv);
   savePng("tools/preview/out_radar_stale.png", tft);
 
   ui::drawList(list, 0);
   savePng("tools/preview/out_list.png", tft);
 
-  // Settings screen: defaults, then miles + 15 s refresh + 10 mi scope, plus a narrow miles
-  // radar to check the ring labels, unit button and range filtering.
-  settings::Values sv;
-  ui::drawSettings(sv, false);
+  ui::drawSettings(sv, 0, false, "Europe/London", "OSM roads: 50 km, 22,362 ways, 207 KB", false);
   savePng("tools/preview/out_settings.png", tft);
-  sv.miles = true;
-  sv.refreshIdx = 2;
-  sv.rangeIdx = 1;  // 10 mi
+  ui::drawSettings(sv, 1, false, "Europe/London", "OSM roads: 50 km, 22,362 ways, 207 KB", false);
+  savePng("tools/preview/out_settings_page2.png", tft);
+
+  ui::drawRoadsProgress(kHomeLat, kHomeLon, 50.0f, 8650752, 12480, 21);
+  savePng("tools/preview/out_roads_progress.png", tft);
+
+  ui::drawWeather(wx, sv, place ? place : "Aylesbury");
+  savePng("tools/preview/out_weather.png", tft);
+
+  // Miles distance with Celsius weather (independent units), 15 s refresh, 10 mi scope.
+  settings::Values svMiles = sv;
+  svMiles.miles = true;
+  svMiles.refreshIdx = 2;
+  svMiles.rangeIdx = 1;  // 10 mi
   ui::setMiles(true);
-  ui::drawSettings(sv, false);
+  ui::drawSettings(svMiles, 0, false, "Europe/London", "OSM roads: 10 mi only - tap ROADS to update", true);
   savePng("tools/preview/out_settings_miles.png", tft);
-  ui::drawRadar(list, kHomeLat, kHomeLon, settings::rangeKm(sv), "14:32", true, 2, -58, 15);
+  ui::drawRadar(list, kHomeLat, kHomeLon, settings::rangeKm(svMiles), "14:32", true, 2, -58, 15, wx, svMiles);
   savePng("tools/preview/out_radar_miles.png", tft);
+  svMiles.fahrenheit = true;
+  svMiles.mph = true;
+  svMiles.inches = true;
+  ui::drawWeather(wx, svMiles, place ? place : "Aylesbury");
+  savePng("tools/preview/out_weather_imperial.png", tft);
   ui::setMiles(false);
 
   // Self-check: distance formatting in both units.
@@ -170,6 +253,15 @@ int main() {
     }
   }
 
+  // Self-check: time zone lookup from the fixture home coordinates.
+  {
+    const TimezoneHit hit = tz::lookup(kHomeLat, kHomeLon);
+    const bool ok = hit.name && hit.posix && strcmp(hit.name, "Europe/London") == 0 &&
+                    strcmp(hit.posix, "GMT0BST,M3.5.0/1,M10.5.0") == 0;
+    printf("timezone self-check: %s\n", ok ? "ok" : "FAIL");
+    if (!ok) return 5;
+  }
+
   const radar::Aircraft* ein = radar::findByHex(list, "4ca294");
   if (!ein) return 2;
 
@@ -187,21 +279,42 @@ int main() {
   ui::drawPhotoPlaceholder(*ein, "no photo available");
   savePng("tools/preview/out_detail_nophoto.png", tft);
 
-  ui::drawPortalScreen("CYD-Radar", "192.168.4.1");
-  savePng("tools/preview/out_portal.png", tft);
-
-  ui::drawCalibrationIntro();
-  savePng("tools/preview/out_calibration.png", tft);
-
-  std::vector<radar::Aircraft> empty;
-  ui::drawRadar(empty, kHomeLat, kHomeLon, 50.0f, "14:32", true, 2, -58, 5);
-  savePng("tools/preview/out_radar_empty.png", tft);
-
   // Detail for the nearest aircraft (BAW676 has the longest operator strings).
   if (const radar::Aircraft* baw = radar::findByHex(list, "40838d")) {
     ui::drawDetail(*baw, false);
     savePng("tools/preview/out_detail_baw.png", tft);
   }
+
+  // ---- dark theme ----
+  ui::setLight(false);
+  settings::Values svDark = sv;
+  svDark.light = false;
+  ui::drawRadar(list, kHomeLat, kHomeLon, 50.0f, "14:32", true, 2, -58, 5, wx, svDark);
+  savePng("tools/preview/out_radar_dark.png", tft);
+  ui::drawList(list, 0);
+  savePng("tools/preview/out_list_dark.png", tft);
+  ui::drawDetail(*ein, true);
+  savePng("tools/preview/out_detail_dark.png", tft);
+  ui::drawSettings(svDark, 0, false, "Europe/London", "OSM roads: 50 km, 22,362 ways, 207 KB", false);
+  savePng("tools/preview/out_settings_dark.png", tft);
+  ui::drawWeather(wx, svDark, place ? place : "Aylesbury");
+  savePng("tools/preview/out_weather_dark.png", tft);
+
+  // ---- setup / calibration screens (light) ----
+  ui::setLight(true);
+  ui::drawPortalScreen("CYD-Radar", "192.168.4.1");
+  savePng("tools/preview/out_portal.png", tft);
+  ui::drawCalibrationIntro();
+  savePng("tools/preview/out_calibration.png", tft);
+
+  std::vector<radar::Aircraft> empty;
+  ui::drawRadar(empty, kHomeLat, kHomeLon, 50.0f, "14:32", true, 2, -58, 5, wx, sv);
+  savePng("tools/preview/out_radar_empty.png", tft);
+
+  // Weather placeholder state (before the first fetch).
+  weather::Data noWx;
+  ui::drawWeather(noWx, sv, place ? place : "Aylesbury");
+  savePng("tools/preview/out_weather_loading.png", tft);
 
   return 0;
 }

@@ -57,21 +57,36 @@ class TFT_eSPI {
     return wt[c - 32];
   }
 
+  // Approximate advances: font 4 uses the real 26 px font's proportions (digit ~14 px),
+  // font 6 matches Font64rle (digit 27 px, '-' 15 px).
+  static int widthFor(uint8_t font, char ch) {
+    if (font == 4) return (width2(ch) * 7 + 2) / 4;
+    if (font == 6) {
+      if (ch >= '0' && ch <= '9') return 27;
+      if (ch == '-') return 15;
+      return 12;
+    }
+    if (font == 3) return (width2(ch) * 9 + 2) / 4;
+    if (font == 2) return width2(ch);
+    return 6;
+  }
+
   int textWidth(const char* s) const {
     int w = 0;
-    for (const char* p = s; p && *p; ++p) w += (textfont == 2) ? width2(*p) : 6;
+    for (const char* p = s; p && *p; ++p) w += widthFor(textfont, *p);
     return w;
   }
 
   int textWidth(const char* s, uint8_t font) const {
     int w = 0;
-    for (const char* p = s; p && *p; ++p) w += (font == 2) ? width2(*p) : 6;
+    for (const char* p = s; p && *p; ++p) w += widthFor(font, *p);
     return w;
   }
 
   void drawString(const char* s, int x, int y) {
+    const uint8_t f = textfont;
     const int w = textWidth(s);
-    const int h = (textfont == 2) ? 16 : 8;
+    const int h = (f == 6) ? 48 : (f == 4) ? 26 : (f == 2) ? 16 : 8;
     int ox = x;
     int oy = y;
     switch (textdatum) {
@@ -85,7 +100,7 @@ class TFT_eSPI {
       default: break;
     }
     for (const char* p = s; p && *p; ++p) {
-      const int adv = (textfont == 2) ? width2(*p) : 6;
+      const int adv = widthFor(f, *p);
       drawGlyph(*p, ox, oy, adv);
       ox += adv;
     }
@@ -183,6 +198,21 @@ class TFT_eSPI {
  private:
   void drawGlyph(char ch, int gx, int gy, int adv) {
     const unsigned char* g = &kFont5x7[(static_cast<unsigned char>(ch) & 0xFF) * 5];
+    if (textfont == 4 || textfont == 6) {
+      const int hgt = (textfont == 6) ? 48 : 26;
+      const int yOff = (textfont == 6) ? 6 : 2;
+      const int yScale = (textfont == 6) ? 5 : 3;
+      fillRect(gx, gy, adv, hgt, bg);
+      const int gw = std::max(1, adv - 2);
+      for (int px = 0; px < gw; ++px) {
+        const int sx = std::min(4, px * 5 / gw);
+        const unsigned char colByte = g[sx];
+        for (int row = 0; row < 7; ++row) {
+          if (colByte & (1 << row)) fillRect(gx + 1 + px, gy + yOff + row * yScale, 1, yScale, fg);
+        }
+      }
+      return;
+    }
     fillRect(gx, gy, adv, (textfont == 2) ? 16 : 8, bg);
     if (textfont == 2) {
       const int gw = std::max(1, std::min(adv - 1, 5));

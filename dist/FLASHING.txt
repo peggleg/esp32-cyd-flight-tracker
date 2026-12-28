@@ -3,7 +3,7 @@ CYD Flight Radar - ESP32-024 (2.4" Cheap Yellow Display)
 
 File:    cyd-flight-radar-esp32-024.bin
 Size:    4,194,304 bytes (full 4 MB flash image, flash at offset 0x0)
-SHA-256: a4a162ac37deaf8dca9d8edd983bd0e4f75cc7321948cdaca7d81d601623bf74
+SHA-256: d48a345566daed63dfba964c6322e577214e99b7c09a3781887ceefca361aacd
 
 WHAT YOU NEED
 - An ESP32-024 2.4" CYD: ESP32 with 4 MB flash, 2.4" 240x320 panel (ST7789 on most
@@ -38,20 +38,32 @@ FIRST BOOT
    (the sign-in popup usually appears on its own).
 3. Pick your 2.4 GHz network, enter its password and your home latitude and
    longitude in decimal degrees (e.g. 51.4700, -0.4500), then Save.
-4. The radar appears within a few seconds. Tap a plane or its label for details and its photo.
+4. The clock picks up the local time zone from your coordinates automatically. The device
+   then downloads OpenStreetMap roads for your area from Overpass (progress screen; usually
+   under a minute, a few minutes in dense cities). The radar appears when that finishes.
+   If Overpass is unreachable the radar still starts with the global map layers.
+   Tap a plane or its label for details and its photo. Tap the weather chip in the top bar
+   for the local forecast and the next few hours (Open-Meteo; it loads shortly after boot,
+   and the chip shows the icon and temperature once it has).
 
 SETTINGS
-LIST -> SETUP opens the on-device settings screen: feed refresh (5/10/15/30/60 s), radar
-distance (5/10/25/50 in km or miles), units (km or miles, statute miles) and WiFi SETUP, which
-reopens the CYD-Radar portal to change network or home location. Tap twice on WiFi SETUP
-("SURE? TAP AGAIN"). The km/mi button in the radar's top bar switches units in one tap.
-Altitudes stay in feet and speeds in knots. Settings are saved on the device.
+LIST -> SETUP opens the on-device settings screen. Page 1: feed refresh (5/10/15/30/60 s),
+radar distance (5/10/25/50 in km or miles), distance units (km or miles, statute miles), ROADS
+(download or update the OSM road cache for the current distance, up to 50 km) and WiFi SETUP,
+which reopens the CYD-Radar portal to change network or home location (tap twice: "SURE? TAP
+AGAIN"). Tap MORE > for page 2: temperature (Celsius / Fahrenheit), wind speed (km/h / mph),
+rain (Millimetres / Inches) and appearance (Light / Dark theme). The weather units are
+independent of the distance unit (for example miles with Celsius). The km/mi button in the
+radar's top bar switches distance units in one tap. Altitudes stay in feet and speeds in
+knots. Settings are saved on the device. The detected time zone is shown at the bottom of the
+settings pages.
 
 CREDITS
 Code: MIT licence (see LICENSE and NOTICE.md in the repository).
 Flight data: adsb.fi open data (personal, non-commercial; credit shown on screen).
 Photos: Airport-Data.com (photographer credit shown on each photo).
-Map: Natural Earth, OurAirports (public domain); roads (c) OpenStreetMap contributors (ODbL);
-towns (c) GeoNames (CC BY 4.0). Local road detail is included around one area in England; the
-rest of the world shows coastlines, borders, rivers, lakes, towns and airports.
+Map: Natural Earth, OurAirports (public domain); towns (c) GeoNames (CC BY 4.0);
+roads downloaded from the Overpass API: (c) OpenStreetMap contributors (ODbL).
+Time zone: timezone-boundary-builder (ODbL, (c) OpenStreetMap contributors); IANA tzdata.
+Weather: Open-Meteo.com (CC BY 4.0; credit shown on the weather screen).
 No API keys or accounts are needed.

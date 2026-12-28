@@ -3,7 +3,9 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <LittleFS.h>
+#include <Preferences.h>
 #include <WiFiClientSecure.h>
+#include <esp_partition.h>
 
 #include <cstring>
 
@@ -95,6 +97,23 @@ int httpGetString(const String& url, String& out, const char* accept) {
 }  // namespace
 
 bool photoCacheInit() {
+  // Firmware before the roads cache used a 896 KB LittleFS partition. A smaller partition
+  // cannot grow the old superblock (LittleFS asserts), so wipe it once when the layout
+  // version changes; the photo cache refills on demand.
+  constexpr uint8_t kFsLayout = 2;
+  Preferences prefs;
+  if (prefs.begin("radar", false)) {
+    if (prefs.getUChar("fs_layout", 0) != kFsLayout) {
+      const esp_partition_t* p =
+          esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
+      if (p) {
+        esp_partition_erase_range(p, 0, p->size);
+        prefs.putUChar("fs_layout", kFsLayout);
+      }
+      Serial.println("[fs] layout changed, photo cache erased");
+    }
+    prefs.end();
+  }
   if (!LittleFS.begin(true)) {
     Serial.println("[fs] LittleFS mount failed, photo cache disabled");
     return false;
