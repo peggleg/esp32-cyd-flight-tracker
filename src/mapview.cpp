@@ -1,4 +1,4 @@
-﻿#include "mapview.h"
+#include "mapview.h"
 
 #include <Arduino.h>
 
@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "map.h"
+#include "roadcodec.h"
 
 namespace mapview {
 namespace {
@@ -193,10 +194,63 @@ bool placeLabel(TFT_eSPI& tft, const char* text, int px, int py, std::vector<Box
   return false;
 }
 
+// Downloaded road cache blob (CYDR): chunks of way records, culled by chunk bbox.
+void drawRuntimeRoads(TFT_eSPI& tft, const uint8_t* blob, size_t size, float homeLat, float homeLon, float rangeKm,
+                      int cx, int cy, int radius) {
+  roads::Header h;
+  if (!blob || !roads::decodeHeader(blob, size, h)) return;
+  Projector pr;
+  pr.lat0 = homeLat;
+  pr.lon0 = homeLon;
+  pr.rangeKm = rangeKm;
+  pr.kx = 111.320f * cosf(homeLat * 0.0174532925f);
+  pr.ky = 110.574f;
+  pr.radius = radius;
+  const float latMargin = rangeKm / pr.ky * 1.02f + 0.01f;
+  const float lonMargin = rangeKm / pr.kx * 1.02f + 0.01f;
+  const int minLa = static_cast<int>(floorf((homeLat - latMargin) * roads::kBboxQ)) - 1;
+  const int maxLa = static_cast<int>(ceilf((homeLat + latMargin) * roads::kBboxQ)) + 1;
+  const int minLo = static_cast<int>(floorf((homeLon - lonMargin) * roads::kBboxQ)) - 1;
+  const int maxLo = static_cast<int>(ceilf((homeLon + lonMargin) * roads::kBboxQ)) + 1;
+
+  const uint8_t* chunkTable = blob + 48;
+  for (uint32_t ci = 0; ci < h.chunkCount; ++ci) {
+    const roads::ChunkEntry c = roads::decodeChunk(chunkTable + ci * 16);
+    if (c.maxLat100 < minLa || c.minLat100 > maxLa || c.maxLon100 < minLo || c.minLon100 > maxLo) continue;
+    if (c.offset < h.dataOffset || static_cast<uint64_t>(c.offset) + c.byteLen > h.totalBytes) continue;
+    const uint8_t* p = blob + c.offset;
+    const uint8_t* const end = p + c.byteLen;
+    while (p < end) {
+      const uint8_t cls = *p++;
+      if (p >= end) break;
+      const uint32_t n = roads::getVarint(p);
+      if (n < 2 || p >= end) break;
+      int32_t qLat = roads::getVarintZz(p);
+      int32_t qLon = roads::getVarintZz(p);
+      float px = 0.0f, py = 0.0f;
+      pr.toPx(static_cast<float>(qLat) / roads::kCoordQ, static_cast<float>(qLon) / roads::kCoordQ, px, py);
+      const uint16_t col = cls == 0 ? kColRoadTrunk : kColRoadPrimary;
+      for (uint32_t i = 1; i < n; ++i) {
+        if (p >= end) break;
+        qLat += roads::getVarintZz(p);
+        qLon += roads::getVarintZz(p);
+        float qx = 0.0f, qy = 0.0f;
+        pr.toPx(static_cast<float>(qLat) / roads::kCoordQ, static_cast<float>(qLon) / roads::kCoordQ, qx, qy);
+        int ax, ay, bx, by;
+        if (clipCircle(px, py, qx, qy, static_cast<float>(radius) - 1.0f, ax, ay, bx, by)) {
+          tft.drawLine(cx + ax, cy + ay, cx + bx, cy + by, col);
+        }
+        px = qx;
+        py = qy;
+      }
+    }
+  }
+}
+
 }  // namespace
 
 void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, int cx, int cy, int radius,
-                  std::vector<Box>& reserved) {
+                  std::vector<Box>& reserved, const uint8_t* runtimeRoads, size_t runtimeRoadsSize) {
   const uint8_t* blob = mapBlobData();
   const size_t size = mapBlobSize();
   if (!blob || size < 72 || memcmp(blob, "CYDM", 4) != 0) return;
@@ -216,7 +270,11 @@ void drawRadarMap(TFT_eSPI& tft, float homeLat, float homeLon, float rangeKm, in
   drawPolySection(tft, blob, kRiver, pr, cx, cy, latMargin, lonMargin, kColWater, 0);
   drawPolySection(tft, blob, kCoast, pr, cx, cy, latMargin, lonMargin, kColCoast, 0);
   drawPolySection(tft, blob, kBorder, pr, cx, cy, latMargin, lonMargin, kColBorder, 0);
-  drawPolySection(tft, blob, kRoad, pr, cx, cy, latMargin, lonMargin, kColRoadTrunk, kColRoadPrimary);
+  if (runtimeRoads) {
+    drawRuntimeRoads(tft, runtimeRoads, runtimeRoadsSize, homeLat, homeLon, rangeKm, cx, cy, radius);
+  } else {
+    drawPolySection(tft, blob, kRoad, pr, cx, cy, latMargin, lonMargin, kColRoadTrunk, kColRoadPrimary);
+  }
 
   // --- runways ---------------------------------------------------------------------------
   {

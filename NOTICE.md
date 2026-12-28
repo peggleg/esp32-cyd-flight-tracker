@@ -12,7 +12,7 @@ each layer keeps its own source terms.
 | --- | --- | --- |
 | Coastlines, country borders, rivers, lakes | Natural Earth 1:50m | Public domain |
 | Airports and runways | OurAirports | Public domain |
-| Roads (motorway/trunk/primary extract around one local centre) | (c) OpenStreetMap contributors | Open Database Licence (ODbL) 1.0 |
+| Roads (built-in motorway/trunk/primary sample around one local centre, fallback only) | (c) OpenStreetMap contributors | Open Database Licence (ODbL) 1.0 |
 | Towns and cities | GeoNames (cities15000, plus GB places) | Creative Commons Attribution 4.0 (CC BY 4.0) |
 
 The blob contains a derivative database of OpenStreetMap road data, so that data is
@@ -20,6 +20,13 @@ distributed under the ODbL 1.0 (https://opendatacommons.org/licenses/odbl/) and 
 attribution "(c) OpenStreetMap contributors" (https://www.openstreetmap.org/copyright). If you
 redistribute a modified map blob, keep the attribution and share the database under the same
 licence. GeoNames data is used under CC BY 4.0 (https://www.geonames.org/).
+
+## Embedded time zone data (`src/tz_data.bin`)
+`src/tz_data.bin` is built by `tools/tzgen/build_tz_data.py`: zone boundaries come from
+timezone-boundary-builder's "same since 1970" release (data from OpenStreetMap, (c) OpenStreetMap
+contributors, ODbL 1.0 as above); the POSIX TZ rules come from the IANA time zone database
+(public domain). The blob is a derivative database of OpenStreetMap data and keeps the ODbL
+terms.
 
 ## Runtime data and services (not stored in this repository)
 - Flight positions are fetched at runtime from the adsb.fi open data API. adsb.fi data is for
@@ -29,8 +36,12 @@ licence. GeoNames data is used under CC BY 4.0 (https://www.geonames.org/).
   photographer credit; the photos remain (c) their photographers.
   `tools/preview/sample_photo.jpg` is one such thumbnail, included only so the desktop
   preview can render the detail screen.
-- This project is not affiliated with adsb.fi, Airport-Data.com, Espressif, or the map data
-  providers. All of these are third-party services with no SLA.
+- OSM roads for the user's home area are downloaded at runtime from the Overpass API
+  (overpass-api.de) and stored on the device (the `roads` flash partition). That data is
+  (c) OpenStreetMap contributors under ODbL 1.0; keep the attribution when sharing a road
+  cache.
+- This project is not affiliated with adsb.fi, Airport-Data.com, OpenStreetMap, Overpass,
+  Espressif, or the map data providers. All of these are third-party services with no SLA.
 
 ## Third-party code
 The libraries below are fetched at build time by PlatformIO (see `platformio.ini`) or used by

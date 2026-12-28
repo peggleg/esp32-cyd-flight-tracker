@@ -2,7 +2,7 @@
 // Build (from the project root):
 //   g++ -std=gnu++17 -O1 -I tools/preview -I src -I .pio/libdeps/esp32dev/ArduinoJson/src ^
 //       tools/preview/preview_main.cpp src/ui.cpp src/mapview.cpp src/geo.cpp src/aircraft.cpp ^
-//       -o tools/preview/preview.exe
+//       src/timezone.cpp src/roadcodec.cpp -o tools/preview/preview.exe
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image.h"
@@ -18,7 +18,9 @@
 #include "aircraft.h"
 #include "geo.h"
 #include "map.h"
+#include "roads.h"
 #include "settings.h"
+#include "timezone.h"
 #include "ui.h"
 
 namespace {
@@ -88,6 +90,39 @@ size_t mapBlobSize() {
   return n;
 }
 
+// Host side of timezone.h: the time zone blob is read from disk as well.
+const uint8_t* tzBlobData() {
+  static std::vector<uint8_t> blob;
+  if (blob.empty()) blob = readFile("src/tz_data.bin");
+  return blob.data();
+}
+size_t tzBlobSize() {
+  tzBlobData();
+  static size_t n = 0;
+  if (n == 0) n = readFile("src/tz_data.bin").size();
+  return n;
+}
+
+// Host side of roads.h: if tools/preview/roads_demo.bin exists it is used as the runtime
+// road cache (to check the CYDR renderer); otherwise the map layer draws the embedded sample
+// roads since the preview has no flash partition.
+namespace roads {
+const std::vector<uint8_t>& demoBlob() {
+  static std::vector<uint8_t> blob;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    blob = readFile("tools/preview/roads_demo.bin");
+  }
+  return blob;
+}
+const uint8_t* blob() {
+  const std::vector<uint8_t>& b = demoBlob();
+  return b.empty() ? nullptr : b.data();
+}
+size_t blobSize() { return demoBlob().size(); }
+}  // namespace roads
+
 int main() {
   TFT_eSPI tft;
   ui::begin(&tft);
@@ -141,13 +176,15 @@ int main() {
   // Settings screen: defaults, then miles + 15 s refresh + 10 mi scope, plus a narrow miles
   // radar to check the ring labels, unit button and range filtering.
   settings::Values sv;
-  ui::drawSettings(sv, false);
+  ui::drawSettings(sv, false, "Europe/London", "OSM roads: 50 km, 22,362 ways, 207 KB", false);
   savePng("tools/preview/out_settings.png", tft);
+  ui::drawRoadsProgress(kHomeLat, kHomeLon, 50.0f, 8650752, 12480, 21);
+  savePng("tools/preview/out_roads_progress.png", tft);
   sv.miles = true;
   sv.refreshIdx = 2;
   sv.rangeIdx = 1;  // 10 mi
   ui::setMiles(true);
-  ui::drawSettings(sv, false);
+  ui::drawSettings(sv, false, "America/New_York", "OSM roads: 10 mi only - tap ROADS to update", true);
   savePng("tools/preview/out_settings_miles.png", tft);
   ui::drawRadar(list, kHomeLat, kHomeLon, settings::rangeKm(sv), "14:32", true, 2, -58, 15);
   savePng("tools/preview/out_radar_miles.png", tft);
@@ -168,6 +205,15 @@ int main() {
       printf("FAIL: distance format self-check\n");
       return 4;
     }
+  }
+
+  // Self-check: time zone lookup from the fixture home coordinates.
+  {
+    const TimezoneHit hit = tz::lookup(kHomeLat, kHomeLon);
+    const bool ok = hit.name && hit.posix && strcmp(hit.name, "Europe/London") == 0 &&
+                    strcmp(hit.posix, "GMT0BST,M3.5.0/1,M10.5.0") == 0;
+    printf("timezone self-check: %s\n", ok ? "ok" : "FAIL");
+    if (!ok) return 5;
   }
 
   const radar::Aircraft* ein = radar::findByHex(list, "4ca294");
