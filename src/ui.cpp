@@ -10,6 +10,7 @@
 #include "config.h"
 #include "geo.h"
 #include "mapview.h"
+#include "roads.h"
 
 namespace ui {
 
@@ -353,7 +354,9 @@ void drawRadar(const std::vector<radar::Aircraft>& list, float homeLat, float ho
   // The altitude legend corner is reserved up front so map labels stay out of it.
   std::vector<mapview::Box> mapBoxes;
   mapBoxes.push_back(mapview::Box{0, 165, 58, static_cast<int16_t>(BAR_Y)});
-  mapview::drawRadarMap(*tft, homeLat, homeLon, rangeKm, RADAR_CX, RADAR_CY, RADAR_R, mapBoxes);
+  const uint8_t* roadBlob = roads::blob();
+  mapview::drawRadarMap(*tft, homeLat, homeLon, rangeKm, RADAR_CX, RADAR_CY, RADAR_R, mapBoxes, roadBlob,
+                        roadBlob ? roads::blobSize() : 0);
 
   // Crosshair and range rings (20 %, 50 %, 100 % of the chosen radar distance).
   tft->drawFastVLine(RADAR_CX, RADAR_CY - RADAR_R + 2, 2 * RADAR_R - 4, COL_GRID);
@@ -594,13 +597,22 @@ void drawList(const std::vector<radar::Aircraft>& list, int page) {
   textMC(pg, W / 2, PAGE_BTN_Y + PAGE_BTN_H / 2, 2, COL_DIM);
 }
 
-void drawSettings(const settings::Values& values, bool wifiArmed) {
+void drawSettings(const settings::Values& values, bool wifiArmed, const char* tzName, const char* roadsLine,
+                  bool roadsWarn) {
   tft->fillScreen(COL_BG);
   drawButton(SET_BACK_X, SET_BACK_Y, SET_BACK_W, SET_BACK_H, "< LIST");
   textTC("SETTINGS", W / 2, 4, 2, COL_ACCENT);
+  if (tzName && *tzName) {
+    // Detected time zone, top right, trimmed to fit between the title and the edge.
+    char tz[40];
+    snprintf(tz, sizeof(tz), "%s", tzName);
+    setFont(1);
+    while (strlen(tz) > 1 && tft->textWidth(tz) > 112) tz[strlen(tz) - 1] = 0;
+    textTR(tz, W - 4, 6, 1, COL_FAINT);
+  }
 
   // Feed refresh interval.
-  textTL("REFRESH", SET_CHIP_X0, 34, 1, COL_DIM);
+  textTL("REFRESH", SET_CHIP_X0, 31, 1, COL_DIM);
   static const char* const kRefreshLabels[settings::kRefreshPresetCount] = {"5s", "10s", "15s", "30s", "1m"};
   for (int i = 0; i < settings::kRefreshPresetCount; ++i) {
     drawChip(SET_CHIP_X0 + i * SET_REFRESH_STEP, SET_REFRESH_Y, SET_REFRESH_W, SET_CHIP_H, kRefreshLabels[i],
@@ -610,7 +622,7 @@ void drawSettings(const settings::Values& values, bool wifiArmed) {
   // Radar distance presets, in the active unit (the feed query, map and scope follow it).
   char hdr[28];
   snprintf(hdr, sizeof(hdr), "RADAR DISTANCE (%s)", g_miles ? "mi" : "km");
-  textTL(hdr, SET_CHIP_X0, 80, 1, COL_DIM);
+  textTL(hdr, SET_CHIP_X0, 73, 1, COL_DIM);
   for (int i = 0; i < settings::kRangePresetCount; ++i) {
     char label[8];
     snprintf(label, sizeof(label), "%d", settings::kRangePresets[i]);
@@ -618,15 +630,55 @@ void drawSettings(const settings::Values& values, bool wifiArmed) {
   }
 
   // Units used by every distance readout on the radar, list and detail screens.
-  textTL("UNITS", SET_CHIP_X0, 126, 1, COL_DIM);
+  textTL("UNITS", SET_CHIP_X0, 115, 1, COL_DIM);
   drawChip(SET_CHIP_X0, SET_UNITS_Y, SET_UNIT_W, SET_CHIP_H, "Kilometres", !g_miles);
   drawChip(SET_CHIP_X0 + SET_UNIT_STEP, SET_UNITS_Y, SET_UNIT_W, SET_CHIP_H, "Miles", g_miles);
 
-  // WiFi + home location: opens the existing CYD-Radar setup portal (tap twice).
+  // OSM road cache (download from Overpass) and WiFi + home location (CYD-Radar portal).
+  drawButton(SET_ROADS_X, SET_ROADS_Y, SET_ROADS_W, SET_ROADS_H, "ROADS");
   drawButton(SET_WIFI_X, SET_WIFI_Y, SET_WIFI_W, SET_WIFI_H, wifiArmed ? "SURE? TAP AGAIN" : "WiFi SETUP", true,
              wifiArmed);
-  textTL("Opens the CYD-Radar WiFi portal to change", 12, 214, 1, COL_FAINT);
-  textTL("network or home location.", 12, 224, 1, COL_FAINT);
+  textTL(roadsLine ? roadsLine : "", SET_CHIP_X0, 196, 1, roadsWarn ? COL_WARN : COL_DIM);
+  textTL("ROADS fetches OSM roads for the home area.", SET_CHIP_X0, 210, 1, COL_FAINT);
+  textTL("WiFi opens the CYD-Radar setup portal.", SET_CHIP_X0, 222, 1, COL_FAINT);
+}
+
+void drawRoadsProgress(float homeLat, float homeLon, float rangeKm, uint32_t bytesRead, uint32_t ways,
+                       uint32_t elapsedSec) {
+  tft->fillScreen(COL_BG);
+  textTL("OSM ROADS", 10, 12, 2, COL_ACCENT);
+  textTL("Downloading from Overpass", 10, 38, 2, COL_TEXT);
+  char line[64];
+  snprintf(line, sizeof(line), "Home %.3f, %.3f  |  up to %g km", static_cast<double>(homeLat),
+           static_cast<double>(homeLon), static_cast<double>(rangeKm));
+  textTL(line, 10, 62, 1, COL_DIM);
+
+  // Indeterminate bar: Overpass streams the response without a total size.
+  const int bx = 10, by = 82, bw = W - 20, bh = 12;
+  tft->drawRoundRect(bx, by, bw, bh, 4, COL_BTN_LINE);
+  const int segW = 72;
+  const int span = bw - segW - 4;
+  const int cyc = static_cast<int>(((ways * 3u + bytesRead / 256u + elapsedSec * 29u) % static_cast<uint32_t>(2 * span)));
+  const int phase = cyc > span ? 2 * span - cyc : cyc;
+  tft->fillRoundRect(bx + 2 + phase, by + 2, segW, bh - 4, 2, COL_ACCENT);
+
+  char waysTxt[16];
+  groupDigits(static_cast<long>(ways), waysTxt, sizeof(waysTxt));
+  char stats[72];
+  if (bytesRead >= 1024u * 1024u) {
+    snprintf(stats, sizeof(stats), "%.1f MB  |  %s ways  |  %lu s", bytesRead / 1048576.0, waysTxt,
+             static_cast<unsigned long>(elapsedSec));
+  } else {
+    snprintf(stats, sizeof(stats), "%lu KB  |  %s ways  |  %lu s", static_cast<unsigned long>(bytesRead / 1024u),
+             waysTxt, static_cast<unsigned long>(elapsedSec));
+  }
+  textTC(stats, W / 2, 108, 2, COL_TEXT);
+
+  textTL("motorway, trunk and primary roads", 10, 142, 1, COL_DIM);
+  textTL("(c) OpenStreetMap contributors, ODbL", 10, 154, 1, COL_FAINT);
+  textTL("Stored on the device for this home location.", 10, 180, 1, COL_FAINT);
+  textTL("The radar starts when the download finishes.", 10, 192, 1, COL_FAINT);
+  textTL("Dense cities can take a few minutes.", 10, 216, 1, COL_WARN);
 }
 
 void drawDetail(const radar::Aircraft& a, bool photoCached) {

@@ -17,8 +17,10 @@
 #include "map.h"
 #include "photo.h"
 #include "provisioning.h"
+#include "roads.h"
 #include "settings.h"
 #include "source.h"
+#include "timezone.h"
 #include "ui.h"
 
 namespace {
@@ -62,6 +64,63 @@ void applySettings() {
 
 char g_clock[8] = "--:--";
 int g_lastClockMin = -1;
+char g_tzName[40] = "UTC";  // detected from the home location, shown on the settings screen
+
+// Sets the clock's time zone from the home coordinates (POSIX rule from the embedded tz blob,
+// DST handled by the C library); falls back to UTC when no zone contains the point.
+void applyTimezone() {
+  const TimezoneHit hit = tz::lookup(g_homeLat, g_homeLon);
+  const char* posix = hit.posix ? hit.posix : "UTC0";
+  configTzTime(posix, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+  snprintf(g_tzName, sizeof(g_tzName), "%s", hit.name ? hit.name : "UTC");
+  g_lastClockMin = -1;
+  Serial.printf("[tz] %s -> %s\n", g_tzName, posix);
+}
+
+// ---- OSM road cache -------------------------------------------------------
+
+// Radius requested from Overpass: the current radar distance, capped at 50 km (a 50 mi scope
+// shows downloaded roads only in its inner 50 km).
+float roadRadiusKm() {
+  const float r = rangeKm();
+  return r > roads::kMaxFetchRadiusKm ? roads::kMaxFetchRadiusKm : r;
+}
+
+struct RoadProgressCtx {
+  uint32_t startMs;
+  uint32_t lastDrawMs;
+};
+
+void roadProgress(void* ctx, uint32_t bytesRead, uint32_t ways) {
+  RoadProgressCtx* p = static_cast<RoadProgressCtx*>(ctx);
+  const uint32_t now = millis();
+  if (p->lastDrawMs != 0 && now - p->lastDrawMs < 300) return;
+  p->lastDrawMs = now;
+  ui::drawRoadsProgress(g_homeLat, g_homeLon, roadRadiusKm(), bytesRead, ways, (now - p->startMs) / 1000);
+}
+
+// Synchronous download with a progress screen. On failure the radar still starts (global map
+// layers only) and the settings screen offers a retry.
+bool fetchRoadsNow() {
+  const float radius = roadRadiusKm();
+  RoadProgressCtx ctx{millis(), 0};
+  ui::drawRoadsProgress(g_homeLat, g_homeLon, radius, 0, 0, 0);
+  Serial.printf("[roads] fetch %.1f km around %.5f, %.5f\n", radius, g_homeLat, g_homeLon);
+  const uint32_t t0 = millis();
+  const roads::FetchResult res = roads::fetch(g_homeLat, g_homeLon, radius, roadProgress, &ctx);
+  if (res.ok) {
+    Serial.printf("[roads] %u ways, %u KB stored%s, %u KB read, %u ms\n", static_cast<unsigned>(res.ways),
+                  static_cast<unsigned>(res.storedBytes / 1024), res.truncated ? " (truncated)" : "",
+                  static_cast<unsigned>(res.bytesRead / 1024), static_cast<unsigned>(millis() - t0));
+    return true;
+  }
+  char msg[64];
+  roads::errorText(res.error, res.httpCode, msg, sizeof(msg));
+  Serial.printf("[roads] failed: %s (%u ms)\n", msg, static_cast<unsigned>(millis() - t0));
+  ui::drawMessage("Roads not downloaded", msg, "Radar works without roads; retry in SETTINGS");
+  delay(2400);
+  return false;
+}
 
 // ---- touch calibration ----------------------------------------------------
 
@@ -229,10 +288,11 @@ void openWifiSetup() {
     ESP.restart();
   }
   loadLocation(g_homeLat, g_homeLon);
-  configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
-  g_lastClockMin = -1;
+  applyTimezone();
   g_nextPollMs = 0;  // refresh immediately on the new network
   g_failures = 0;
+  // A new location needs its own road extract; same location keeps the existing cache.
+  if (!roads::coversLocation(g_homeLat, g_homeLon)) fetchRoadsNow();
   g_wasTouched = false;
   g_ignoreTouchUntil = millis() + 400;
   g_view = View::Settings;
@@ -374,6 +434,12 @@ void handleTouch(uint32_t now) {
         }
         return;
       }
+      if (ui::hit(x, y, ui::SET_ROADS_X, ui::SET_ROADS_Y, ui::SET_ROADS_W, ui::SET_ROADS_H)) {
+        fetchRoadsNow();
+        g_ignoreTouchUntil = millis() + 350;
+        g_dirty = true;
+        return;
+      }
       bool changed = false;
       for (int i = 0; i < settings::kRefreshPresetCount; ++i) {
         const int cx = ui::SET_CHIP_X0 + i * ui::SET_REFRESH_STEP;
@@ -425,9 +491,13 @@ void drawCurrent() {
     case View::Detail:
       ui::drawDetail(g_selected, photoIsCached(g_selected.hex));
       break;
-    case View::Settings:
-      ui::drawSettings(g_settings, static_cast<int32_t>(millis() - g_wifiArmedUntil) < 0);
+    case View::Settings: {
+      char roadsLine[64];
+      const bool roadsWarn = roads::statusText(g_homeLat, g_homeLon, roadRadiusKm(), roadsLine, sizeof(roadsLine));
+      ui::drawSettings(g_settings, static_cast<int32_t>(millis() - g_wifiArmedUntil) < 0, g_tzName, roadsLine,
+                       roadsWarn);
       break;
+    }
   }
 }
 
@@ -479,7 +549,14 @@ void setup() {
   Serial.printf("[wifi] connected to '%s', ip %s, home %.5f, %.5f, free heap %u\n",
                 WiFi.SSID().c_str(), WiFi.localIP().toString().c_str(), g_homeLat, g_homeLon,
                 static_cast<unsigned>(ESP.getFreeHeap()));
-  configTzTime(TIMEZONE, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+  applyTimezone();
+  if (!roads::coversLocation(g_homeLat, g_homeLon)) {
+    fetchRoadsNow();
+  } else {
+    char roadsLine[64];
+    roads::statusText(g_homeLat, g_homeLon, roadRadiusKm(), roadsLine, sizeof(roadsLine));
+    Serial.printf("[roads] %s\n", roadsLine);
+  }
 
   ui::drawMessage("CYD Flight Radar", "Connecting to the feed...", nullptr);
   g_nextPollMs = millis();

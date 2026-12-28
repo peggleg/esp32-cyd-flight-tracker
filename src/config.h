@@ -4,9 +4,8 @@
 // Radar range presets, refresh presets and units are device settings (src/settings.h),
 // chosen on the on-device SETTINGS screen and stored in NVS.
 
-// Clock timezone as a POSIX TZ string. "UTC0" shows UTC.
-// UK example: "GMT0BST,M3.5.0/1,M10.5.0"
-#define TIMEZONE "UTC0"
+// The clock time zone is detected from the home location (src/tz_data.bin); UTC is the
+// fallback when no zone matches.
 
 // Open ADS-B feed (keyless). adsb.fi asks for a visible credit, shown in the status bar.
 // Field names match readsb/airplanes.live, so swapping the base to a mirror is a one-line edit.
@@ -17,8 +16,8 @@
 // not decode here). The photographer credit is drawn on the photo.
 #define PHOTO_API_BASE "https://www.airport-data.com/api/ac_thumb.json?m="
 
-// Aircraft photos kept in LittleFS (the data partition is ~900 KB).
-#define PHOTO_CACHE_MAX 30
+// Aircraft photos kept in LittleFS (384 KB partition; about 16 KB per cached photo).
+#define PHOTO_CACHE_MAX 20
 
 // Setup access point raised for phone provisioning.
 #define SETUP_AP_NAME "CYD-Radar"

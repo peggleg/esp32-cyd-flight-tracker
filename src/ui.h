@@ -36,10 +36,11 @@ constexpr int DETAIL_LIST_X = 214, DETAIL_LIST_Y = 206, DETAIL_LIST_W = 100, DET
 // the same rectangles.
 constexpr int SET_BACK_X = 4, SET_BACK_Y = 2, SET_BACK_W = 68, SET_BACK_H = 20;
 constexpr int SET_CHIP_X0 = 8, SET_CHIP_H = 24;
-constexpr int SET_REFRESH_Y = 44, SET_REFRESH_W = 58, SET_REFRESH_STEP = 62;
-constexpr int SET_RANGE_Y = 90, SET_RANGE_W = 75, SET_RANGE_STEP = 77;
-constexpr int SET_UNITS_Y = 136, SET_UNIT_W = 151, SET_UNIT_STEP = 154;
-constexpr int SET_WIFI_X = 8, SET_WIFI_Y = 174, SET_WIFI_W = 304, SET_WIFI_H = 32;
+constexpr int SET_REFRESH_Y = 42, SET_REFRESH_W = 58, SET_REFRESH_STEP = 62;
+constexpr int SET_RANGE_Y = 84, SET_RANGE_W = 75, SET_RANGE_STEP = 77;
+constexpr int SET_UNITS_Y = 126, SET_UNIT_W = 151, SET_UNIT_STEP = 154;
+constexpr int SET_ROADS_X = 8, SET_ROADS_Y = 160, SET_ROADS_W = 148, SET_ROADS_H = 28;
+constexpr int SET_WIFI_X = 164, SET_WIFI_Y = 160, SET_WIFI_W = 148, SET_WIFI_H = 28;
 
 inline bool hit(int x, int y, int rx, int ry, int rw, int rh) {
   constexpr int kPad = 2;  // fingertip slop around the drawn button outline
@@ -73,7 +74,13 @@ void drawRadar(const std::vector<radar::Aircraft>& list, float homeLat, float ho
 void drawList(const std::vector<radar::Aircraft>& list, int page);
 void drawDetail(const radar::Aircraft& a, bool photoCached);
 void drawDetailText(const radar::Aircraft& a);
-void drawSettings(const settings::Values& values, bool wifiArmed);
+// Settings screen. roadsLine is the one-line OSM road cache status (warn colours it amber).
+void drawSettings(const settings::Values& values, bool wifiArmed, const char* tzName, const char* roadsLine,
+                  bool roadsWarn);
+
+// Progress screen shown while OSM roads are downloaded from Overpass.
+void drawRoadsProgress(float homeLat, float homeLon, float rangeKm, uint32_t bytesRead, uint32_t ways,
+                       uint32_t elapsedSec);
 
 // Photo window helpers. drawPhoto decodes the JPEG into the photo window and adds the
 // photographer credit; it returns false when the JPEG cannot be decoded.
