@@ -40,8 +40,12 @@ terms.
   (overpass-api.de) and stored on the device (the `roads` flash partition). That data is
   (c) OpenStreetMap contributors under ODbL 1.0; keep the attribution when sharing a road
   cache.
-- This project is not affiliated with adsb.fi, Airport-Data.com, OpenStreetMap, Overpass,
-  Espressif, or the map data providers. All of these are third-party services with no SLA.
+- Weather data is fetched at runtime from Open-Meteo (https://open-meteo.com/) and shown
+  under CC BY 4.0 with the credit "Weather data by Open-Meteo.com | CC BY 4.0" on the
+  weather screen. Open-Meteo's free API is intended for non-commercial use.
+- This project is not affiliated with adsb.fi, Airport-Data.com, Open-Meteo, OpenStreetMap,
+  Overpass, Espressif, or the map data providers. All of these are third-party services with
+  no SLA.
 
 ## Third-party code
 The libraries below are fetched at build time by PlatformIO (see `platformio.ini`) or used by

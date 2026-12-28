@@ -9,9 +9,11 @@
 #include "aircraft.h"
 #include "geo.h"
 #include "overpass.h"
+#include "places.h"
 #include "roadcodec.h"
 #include "settings.h"
 #include "timezone.h"
+#include "weather.h"
 
 using namespace radar;
 
@@ -247,6 +249,11 @@ void test_settings() {
   TEST_ASSERT_EQUAL_INT(settings::kDefaultRangeIdx, v.rangeIdx);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 50.0f, settings::rangeKm(v));
   TEST_ASSERT_EQUAL_UINT32(5000, settings::refreshMs(v));
+  // Theme and weather units default to light, Celsius, km/h and mm.
+  TEST_ASSERT_TRUE(v.light);
+  TEST_ASSERT_FALSE(v.fahrenheit);
+  TEST_ASSERT_FALSE(v.mph);
+  TEST_ASSERT_FALSE(v.inches);
 
   // Same preset numbers in both units; miles convert to the km scope the feed/map use.
   v.rangeIdx = 1;  // 10
@@ -507,6 +514,145 @@ void test_overpass_parser() {
   TEST_ASSERT_TRUE(ctx3.ways.size() <= 4);
 }
 
+const char* const kWeatherFixture = R"JSON({
+  "latitude": 51.816, "longitude": -0.813, "utc_offset_seconds": 0, "timezone": "Europe/London",
+  "current": {"time":"2026-12-28T12:15","interval":900,"temperature_2m":7.4,"relative_humidity_2m":86,
+              "apparent_temperature":5.1,"is_day":1,"precipitation":0.2,"weather_code":3,
+              "wind_speed_10m":14.8,"wind_direction_10m":225},
+  "hourly": {
+    "time": ["2026-12-28T10:00","2026-12-28T11:00","2026-12-28T12:00","2026-12-28T13:00",
+             "2026-12-28T14:00","2026-12-28T15:00","2026-12-28T16:00"],
+    "temperature_2m": [5.0,6.1,7.4,8.2,8.6,8.0,7.1],
+    "weather_code": [3,3,3,61,61,80,3],
+    "precipitation_probability": [10,20,30,55,70,40,15],
+    "is_day": [1,1,1,1,1,1,0]
+  },
+  "daily": {"time":["2026-12-28","2026-12-29"],"temperature_2m_max":[9.3,8.9],
+            "temperature_2m_min":[2.1,1.4],"sunrise":["2026-12-28T08:08","2026-12-29T08:09"],
+            "sunset":["2026-12-28T16:01","2026-12-29T16:02"]}
+})JSON";
+
+void test_weather() {
+  using namespace weather;
+  char url[600];
+  buildUrl(url, sizeof(url), 51.8161f, -0.8130f);
+  TEST_ASSERT_NOT_NULL(strstr(url, "api.open-meteo.com/v1/forecast"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "latitude=51.8161"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "longitude=-0.8130"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "forecast_days=2"));
+  TEST_ASSERT_NOT_NULL(strstr(url, "timezone=auto"));
+
+  Data d;
+  TEST_ASSERT_TRUE(parse(kWeatherFixture, strlen(kWeatherFixture), d));
+  TEST_ASSERT_TRUE(d.valid);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 7.4f, d.tempC);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 5.1f, d.feelsC);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 86.0f, d.humidity);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.2f, d.rainMm);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 14.8f, d.windKmh);
+  TEST_ASSERT_EQUAL_INT(225, d.windDirDeg);
+  TEST_ASSERT_EQUAL_INT(3, d.code);
+  TEST_ASSERT_TRUE(d.isDay);
+  TEST_ASSERT_EQUAL_INT(12, d.updatedH);
+  TEST_ASSERT_EQUAL_INT(15, d.updatedM);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 9.3f, d.maxC);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.1f, d.minC);
+  TEST_ASSERT_EQUAL_INT(8, d.sunriseH);
+  TEST_ASSERT_EQUAL_INT(8, d.sunriseM);
+  TEST_ASSERT_EQUAL_INT(16, d.sunsetH);
+  TEST_ASSERT_EQUAL_INT(1, d.sunsetM);
+  TEST_ASSERT_EQUAL_UINT8(3, d.hours);
+  TEST_ASSERT_EQUAL_UINT8(13, d.hour[0]);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 8.2f, d.hourTempC[0]);
+  TEST_ASSERT_EQUAL_INT(61, d.hourCode[0]);
+  TEST_ASSERT_EQUAL_UINT8(14, d.hour[1]);
+  TEST_ASSERT_EQUAL_UINT8(15, d.hour[2]);
+  TEST_ASSERT_TRUE(d.hourIsDay[2]);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 70.0f, d.rainProb);
+
+  // Bad input is rejected and clears the result.
+  TEST_ASSERT_FALSE(parse("not json", 8, d));
+  TEST_ASSERT_FALSE(d.valid);
+  TEST_ASSERT_FALSE(parse("{}", 2, d));
+
+  // WMO code mapping.
+  TEST_ASSERT_EQUAL_STRING("Overcast", conditionText(3));
+  TEST_ASSERT_EQUAL_STRING("Rain showers", conditionText(80));
+  TEST_ASSERT_EQUAL_STRING("Thunderstorm, hail", conditionText(99));
+  TEST_ASSERT_EQUAL_INT(kClearDay, iconFor(0, true));
+  TEST_ASSERT_EQUAL_INT(kClearNight, iconFor(0, false));
+  TEST_ASSERT_EQUAL_INT(kPartlyDay, iconFor(2, true));
+  TEST_ASSERT_EQUAL_INT(kPartlyNight, iconFor(2, false));
+  TEST_ASSERT_EQUAL_INT(kCloud, iconFor(3, true));
+  TEST_ASSERT_EQUAL_INT(kFog, iconFor(45, true));
+  TEST_ASSERT_EQUAL_INT(kDrizzle, iconFor(53, true));
+  TEST_ASSERT_EQUAL_INT(kRain, iconFor(63, true));
+  TEST_ASSERT_EQUAL_INT(kSnow, iconFor(73, true));
+  TEST_ASSERT_EQUAL_INT(kStorm, iconFor(95, true));
+  char dir[3];
+  windDirText(225, dir);
+  TEST_ASSERT_EQUAL_STRING("SW", dir);
+  windDirText(350, dir);
+  TEST_ASSERT_EQUAL_STRING("N", dir);
+
+  // Unit conversions for the independent weather unit settings.
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 32.0f, toFahrenheit(0.0f));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 212.0f, toFahrenheit(100.0f));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, -40.0f, toFahrenheit(-40.0f));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 62.14f, toMph(100.0f));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, toInches(25.4f));
+}
+
+void test_places() {
+  // Synthetic map blob with two places in section 5 (16-byte entries + names block).
+  std::vector<uint8_t> blob(72 + 32 + 16, 0);
+  auto put32 = [&](size_t off, uint32_t v) {
+    blob[off] = v & 0xFF;
+    blob[off + 1] = (v >> 8) & 0xFF;
+    blob[off + 2] = (v >> 16) & 0xFF;
+    blob[off + 3] = (v >> 24) & 0xFF;
+  };
+  const uint32_t count = 2, offset = 72;
+  put32(8 + 5 * 8, count);
+  put32(12 + 5 * 8, offset);
+  auto putPlace = [&](int i, float lat, float lon, uint32_t nameOff, uint16_t popK) {
+    const size_t e = offset + i * 16;
+    put32(e, static_cast<uint32_t>(static_cast<int32_t>(lroundf(lat * 10000.0f))));
+    put32(e + 4, static_cast<uint32_t>(static_cast<int32_t>(lroundf(lon * 10000.0f))));
+    put32(e + 8, nameOff);
+    blob[e + 12] = popK & 0xFF;
+    blob[e + 13] = popK >> 8;
+  };
+  putPlace(0, 51.8161f, -0.8130f, 0, 60);       // Aylesbury
+  putPlace(1, 51.7900f, -0.6600f, 10, 12);      // Tring
+  memcpy(blob.data() + offset + 32, "Aylesbury", 10);
+  memcpy(blob.data() + offset + 32 + 10, "Tring", 6);
+
+  float dist = 0.0f;
+  const char* near = nearestPlaceName(blob.data(), blob.size(), 51.80f, -0.80f, 25.0f, &dist);
+  TEST_ASSERT_NOT_NULL(near);
+  TEST_ASSERT_EQUAL_STRING("Aylesbury", near);
+  TEST_ASSERT_TRUE(dist > 1.0f && dist < 4.0f);
+  TEST_ASSERT_EQUAL_STRING("Tring", nearestPlaceName(blob.data(), blob.size(), 51.79f, -0.67f, 10.0f));
+  TEST_ASSERT_NULL(nearestPlaceName(blob.data(), blob.size(), 51.80f, -0.80f, 1.0f));
+  TEST_ASSERT_NULL(nearestPlaceName(nullptr, 0, 51.8f, -0.8f, 25.0f));
+
+  // Real generated map blob: Aylesbury's own coordinates resolve to a nearby place name.
+  FILE* f = fopen("src/map_data.bin", "rb");
+  TEST_ASSERT_NOT_NULL(f);
+  fseek(f, 0, SEEK_END);
+  const long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  std::vector<uint8_t> real(static_cast<size_t>(n));
+  TEST_ASSERT_EQUAL_UINT(real.size(), fread(real.data(), 1, real.size(), f));
+  fclose(f);
+  float realDist = 0.0f;
+  const char* realName = nearestPlaceName(real.data(), real.size(), 51.8161f, -0.8130f, 25.0f, &realDist);
+  TEST_ASSERT_NOT_NULL(realName);
+  TEST_ASSERT_TRUE(realDist >= 0.0f && realDist <= 25.0f);
+  TEST_ASSERT_TRUE(strlen(realName) > 0);
+}
+
 }  // namespace
 
 void setUp(void) {}
@@ -530,5 +676,7 @@ int main(int argc, char** argv) {
   RUN_TEST(test_timezone);
   RUN_TEST(test_roads_codec);
   RUN_TEST(test_overpass_parser);
+  RUN_TEST(test_weather);
+  RUN_TEST(test_places);
   return UNITY_END();
 }

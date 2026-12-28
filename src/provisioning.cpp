@@ -107,6 +107,10 @@ settings::Values loadSettings() {
     v.miles = prefs.getUChar("miles", 0) != 0;
     v.refreshIdx = prefs.getUChar("refresh", v.refreshIdx);
     v.rangeIdx = prefs.getUChar("range", v.rangeIdx);
+    v.light = prefs.getUChar("light", 1) != 0;
+    v.fahrenheit = prefs.getUChar("tempF", 0) != 0;
+    v.mph = prefs.getUChar("windMph", 0) != 0;
+    v.inches = prefs.getUChar("rainIn", 0) != 0;
     prefs.end();
   }
   return settings::sanitize(v);
@@ -118,5 +122,9 @@ void saveSettings(const settings::Values& values) {
   prefs.putUChar("miles", values.miles ? 1 : 0);
   prefs.putUChar("refresh", values.refreshIdx);
   prefs.putUChar("range", values.rangeIdx);
+  prefs.putUChar("light", values.light ? 1 : 0);
+  prefs.putUChar("tempF", values.fahrenheit ? 1 : 0);
+  prefs.putUChar("windMph", values.mph ? 1 : 0);
+  prefs.putUChar("rainIn", values.inches ? 1 : 0);
   prefs.end();
 }
